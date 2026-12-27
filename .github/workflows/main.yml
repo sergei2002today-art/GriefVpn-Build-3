@@ -1,0 +1,123 @@
+name: Build GriefVpn
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project
+        shell: bash
+        run: |
+          ls -la
+          unzip -o "$(ls *.zip | head -1)"
+          F=$(find . -name pubspec.yaml -not -path "*/build/*" | head -1)
+          echo "PROJ=$(dirname "$F")" >> $GITHUB_ENV
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.24.5
+          channel: stable
+          cache: true
+
+      - name: Create Android folder
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: flutter create --platforms=android --project-name griefvpn .
+
+      - name: Patch Android
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: |
+          sed -i 's/\x3capplication/\x3cuses-permission android:name="android.permission.INTERNET"\/\x3e\x3capplication android:extractNativeLibs="true"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/flutter.minSdkVersion/23/' android/app/build.gradle
+
+      - name: Build APK
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: |
+          flutter pub get 2>&1 | tee build.log
+          flutter build apk --release 2>&1 | tee -a build.log
+
+      - name: Show error
+        if: failure()
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: |
+          echo '### Ошибка сборки Android' >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          grep -n -i -E "error|failed|exception" build.log | tail -n 40 >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GriefVpn-apk
+          path: "**/app-release.apk"
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project
+        shell: bash
+        run: |
+          ls -la
+          7z x -y "$(ls *.zip | head -1)"
+          F=$(find . -name pubspec.yaml -not -path "*/build/*" | head -1)
+          echo "PROJ=$(dirname "$F")" >> $GITHUB_ENV
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.24.5
+          channel: stable
+          cache: true
+
+      - name: Create Windows folder
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: flutter create --platforms=windows --project-name griefvpn .
+
+      - name: Build Windows
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: |
+          flutter pub get 2>&1 | tee build.log
+          flutter build windows --release 2>&1 | tee -a build.log
+
+      - name: Show error
+        if: failure()
+        shell: bash
+        working-directory: ${{ env.PROJ }}
+        run: |
+          echo '### Ошибка сборки Windows' >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          grep -n -i -E "error|failed|exception" build.log | tail -n 40 >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+      - name: Add Xray core and zip
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          Invoke-WebRequest https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip -OutFile xray.zip
+          Expand-Archive xray.zip xray
+          $r = "build\windows\x64\runner\Release"
+          Copy-Item xray\xray.exe, xray\geoip.dat, xray\geosite.dat $r
+          Compress-Archive -Path "$r\*" -DestinationPath GriefVpn-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GriefVpn-windows
+          path: "**/GriefVpn-windows.zip"
+          if-no-files-found: error
